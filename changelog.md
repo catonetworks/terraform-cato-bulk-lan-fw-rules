@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.4 (2026-12-13)
+
+### Fixes
+- Support sectionless policies and sub-policy-root rules in the move resource. The provider treats
+  `section_name ""` as the policy root; main-policy rows (no sub-policy) are now fed to the move
+  target regardless of section, and sub-policy-ROOT rules (sub-policy set, section `""`) are included
+  in the `""` bucket so the current/target membership check passes (no move is emitted for them — they
+  were already created in-place). Fixes `section "" has N current but 0 target` on a fully sectionless
+  LAN firewall policy. `sub_policy` rows no longer require a named section.
+
 ## 0.0.3 (2026-12-01)
 
 ### Changes

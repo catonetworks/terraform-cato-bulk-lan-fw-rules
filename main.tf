@@ -94,10 +94,25 @@ locals {
 
   # network_rules rows: plain rule rows plus sub-policy scope rows (keyed by
   # sub-policy name, mirroring the provider example which merges sub-policies
-  # into the network_rules map). Rows whose section is not managed here
-  # (section_name "" — sectionless policies or sub-policy rules without a
-  # sub-section) are EXCLUDED and surfaced via the unordered_network_rules
-  # output: the move resource addresses rules through sections.
+  # into the network_rules map).
+  #
+  # Section_name "" is the MAIN POLICY (the provider treats "" as the policy
+  # root — see converters_bulk_lf_move_rule.go: `"" means the main policy`). A
+  # fully SECTIONLESS policy (no sections[], every rule in section "") must have
+  # its rules fed to the move resource as the target for section ""; otherwise
+  # the provider sees N live rules in section "" but 0 target and fails with
+  # `section "" has N current but 0 target`. So main-policy rows (sub_policy_name
+  # null) are INCLUDED regardless of section_name. Sub-policy rules in a named
+  # sub-section are included via the "::<section>" key. A sub-policy-ROOT rule
+  # (sub_policy_name set, section_name "") must ALSO be included: the API returns
+  # root rules with an EMPTY section ({id:"", name:"", subPolicyId:null}) and
+  # buckets them under "" — the same bucket as main-policy-root rules — so they
+  # are fed with section_name "" / section_key null. The rule was already created
+  # inside its sub-policy (at.ref = sub_policy_id), so current order == target
+  # order and NO move is emitted (it stays in the sub-policy); this just satisfies
+  # the provider's current/target membership check for the "" bucket. (A policy
+  # that mixes main-policy-root AND sub-policy-root rules would need the backend to
+  # populate section.subPolicyId for root rules to order them independently.)
   move_network_rules = merge(
     {
       for row in local.rules_in_sections_data :
@@ -108,9 +123,10 @@ locals {
           local.sub_section_key_by_name["${row.sub_policy_name}::${row.section_name}"], null
         ) : null
       }
-      if try(row.entry_type, "rule") == "rule" && row.section_name != "" && (
+      if try(row.entry_type, "rule") == "rule" && (
         try(row.sub_policy_name, null) == null ||
-        contains(keys(local.sub_section_key_by_name), "${try(row.sub_policy_name, "")}::${row.section_name}")
+        contains(keys(local.sub_section_key_by_name), "${try(row.sub_policy_name, "")}::${row.section_name}") ||
+        try(row.section_name, "") == "" # sub-policy-ROOT rules -> "" bucket
       )
     },
     {
@@ -119,7 +135,7 @@ locals {
         index_in_section = row.index_in_section
         section_name     = row.section_name
       }
-      if try(row.entry_type, "rule") == "sub_policy" && row.section_name != ""
+      if try(row.entry_type, "rule") == "sub_policy"
     }
   )
 

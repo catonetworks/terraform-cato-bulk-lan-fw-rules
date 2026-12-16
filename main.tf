@@ -28,10 +28,32 @@ locals {
   rules_in_sections_data = try(local.lanfw.rules_in_sections, [])
 
   # ─── sections: main vs sub-policy-owned ────────────────────────────────
-  main_sections = {
+  # Section reconciliation (same intent as bulk-wf-rules): a MAIN-POLICY network
+  # rule with section_name "" must still land in a real section, because the
+  # PUBLISHED provider's cato_bulk_lf_move_rule looks "" up as a section name and
+  # fails ("section '' not found") -- the "" == main-policy handling is a local,
+  # unpublished provider fix. Synthesize a default section and route sectionless
+  # main-policy rules to it. Sub-policy rules are untouched.
+  _lf_default_section_name = "Default Section"
+  _lf_main_sections_base = {
     for s in local.sections_data_raw :
     s.section_name => s if try(s.sub_policy_name, null) == null
   }
+  _lf_rule_section = {
+    for nr in local.network_rules_data : nr.rule.name => (
+      try(nr.sub_policy_name, null) != null ? trimspace(try(nr.rule.section.name, "")) : (
+        trimspace(try(nr.rule.section.name, "")) != "" ? trimspace(nr.rule.section.name) : local._lf_default_section_name
+      )
+    )
+  }
+  _lf_default_used      = contains(values(local._lf_rule_section), local._lf_default_section_name)
+  _lf_max_section_index = length(local._lf_main_sections_base) > 0 ? max([for s in values(local._lf_main_sections_base) : tonumber(s.section_index)]...) : 0
+  main_sections = merge(
+    local._lf_main_sections_base,
+    local._lf_default_used ? {
+      (local._lf_default_section_name) = { section_name = local._lf_default_section_name, section_index = local._lf_max_section_index + 1 }
+    } : {}
+  )
   # Sub-sections are keyed "<sub_policy_name>::<section_name>" — two
   # sub-policies may each own a section with the same name.
   sub_sections = {
@@ -118,7 +140,7 @@ locals {
       for row in local.rules_in_sections_data :
       row.rule_name => {
         index_in_section = row.index_in_section
-        section_name     = row.section_name
+        section_name     = try(row.sub_policy_name, null) == null ? try(local._lf_rule_section[row.rule_name], row.section_name) : row.section_name
         section_key = try(row.sub_policy_name, null) != null ? try(
           local.sub_section_key_by_name["${row.sub_policy_name}::${row.section_name}"], null
         ) : null
@@ -439,9 +461,9 @@ resource "cato_socket_lan_network_rule" "network_rules" {
         ref      = cato_lf_sub_policy.sub_policies[each.value.sub_policy_name].id
       }
       ) : (
-      contains(keys(local.main_sections), each.value.rule.section.name) ? {
+      contains(keys(local.main_sections), local._lf_rule_section[each.key]) ? {
         position = "LAST_IN_SECTION"
-        ref      = cato_socket_lan_section.sections[each.value.rule.section.name].id
+        ref      = cato_socket_lan_section.sections[local._lf_rule_section[each.key]].id
         } : {
         position = "LAST_IN_POLICY"
       }
@@ -487,4 +509,54 @@ resource "cato_bulk_lf_move_rule" "all_lan_fw_rules" {
   section_data   = local.move_section_data
   network_rules  = local.move_network_rules
   firewall_rules = local.move_firewall_rules
+
+  # Reserved: uncomment once the provider adds section_to_start_after_id to this move-rule resource.
+  # section_to_start_after_id = var.section_id_to_start_after != null ? var.section_id_to_start_after : null
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# Brownfield adoption — import_from_ids (Terraform >= 1.16; import blocks in a
+# module). When var.import_from_ids = true, adopt this family's existing objects
+# into state by their Cato id (read from the same export JSON parsed above)
+# instead of creating them. Each for_each mirrors the matching resource's
+# for_each key EXACTLY so the import targets line up; the id comes from the
+# export. When false (default) every for_each is {} -> no imports, normal create.
+# Sections with no section_id (default-only / placeholder) are skipped: nothing
+# to import, so they are created. The move-rule + guard resources are synthetic
+# (no live object) and are never imported.
+# ───────────────────────────────────────────────────────────────────────────
+import {
+  for_each = var.import_from_ids ? {
+    for k, s in local.main_sections : k => s
+    if try(s.section_id, null) != null && try(s.section_id, "") != ""
+  } : {}
+  to = cato_socket_lan_section.sections[each.key]
+  id = each.value.section_id
+}
+
+import {
+  for_each = var.import_from_ids ? local.sub_policies_data : {}
+  to       = cato_lf_sub_policy.sub_policies[each.key]
+  id       = each.value.sub_policy_id
+}
+
+import {
+  for_each = var.import_from_ids ? {
+    for k, s in local.sub_sections : k => s
+    if try(s.section_id, null) != null && try(s.section_id, "") != ""
+  } : {}
+  to = cato_socket_lan_section.sub_sections[each.key]
+  id = each.value.section_id
+}
+
+import {
+  for_each = var.import_from_ids ? local.network_rules_by_name : {}
+  to       = cato_socket_lan_network_rule.network_rules[each.key]
+  id       = each.value.rule.id
+}
+
+import {
+  for_each = var.import_from_ids ? local.firewall_rules_flat : {}
+  to       = cato_socket_lan_firewall_rule.firewall_rules[each.key]
+  id       = each.value.entry.rule.id
 }

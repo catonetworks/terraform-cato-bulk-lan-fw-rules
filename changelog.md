@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0 (2026-12-16)
+
+### Features
+- Added brownfield adoption: new `import_from_ids` input (bool, default `false`). When `true`, this module's sections, sub-sections, sub-policies, network rules, and firewall rules are IMPORTED from their existing Cato ids (read from the export) instead of created. Requires Terraform >= 1.16.0.
+
+## 0.1.1 (2026-12-15)
+
+### Fixes
+- Fixed move-rule section resolution: main-policy/sectionless rules (`section_name ""`)
+  now resolve to a synthesized default section instead of erroring "section not found".
+
+## 0.1.0 (2026-12-15)
+
+### Features
+- Added optional input `section_id_to_start_after` (reserved; not yet honored
+  for this family — provider move-rule has no section_to_start_after_id attribute).
+
 ## 0.0.4 (2026-12-13)
 
 ### Fixes
